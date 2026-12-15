@@ -341,25 +341,33 @@
     return list.filter(u => sea ? U[u.t].cls !== 'L' : U[u.t].cls !== 'S');
   };
 
-  // 주사위 굴리기 (한 편). surprise: 잠수함 기습 사격만
-  function rollSide(units, side, opp, step) {
-    const hasDD = units.some(u => u.t === 'dd');
+  // 이번 단계에 주사위를 굴릴 부대 (굴리기 전 계획). surprise: 잠수함 기습 사격만
+  function rollPlan(units, side, opp, step) {
     const oppDD = opp.some(u => u.t === 'dd');
     let artBoost = side === 'att' ? units.filter(u => u.t === 'art').length : 0;
-    const rolls = [];
-    const hits = { sub: 0, air: 0, gen: 0 };
+    const plan = [];
     for (const u of units) {
-      const isSub = u.t === 'sub';
-      const surprise = isSub && !oppDD;
+      const surprise = u.t === 'sub' && !oppDD;
       if (step === 'surprise' ? !surprise : surprise) continue;
       let v = side === 'att' ? U[u.t].a : U[u.t].d;
       if (u.t === 'inf' && side === 'att' && artBoost > 0) { v = 2; artBoost--; }
       if (v <= 0) continue;
+      plan.push({ u, v });
+    }
+    return plan;
+  }
+  GW.rollPlan = rollPlan;
+  // 주사위 굴리기 (한 편)
+  function rollSide(units, side, opp, step) {
+    const hasDD = units.some(u => u.t === 'dd');
+    const rolls = [];
+    const hits = { sub: 0, air: 0, gen: 0 };
+    for (const { u, v } of rollPlan(units, side, opp, step)) {
       const roll = d6();
       const hit = roll <= v;
       rolls.push({ id: u.id, t: u.t, o: u.o, v, roll, hit });
       if (hit) {
-        if (isSub) hits.sub++;
+        if (u.t === 'sub') hits.sub++;
         else if (U[u.t].cls === 'A') hits[hasDD ? 'gen' : 'air']++;
         else hits.gen++;
       }
@@ -424,7 +432,8 @@
   GW.applyCasualties = applyCasualties;
 
   // 한 라운드. chooser(side, owner, units, hits) => Promise<[{u,dmg}]>
-  GW.battleRound = async function (st, b, chooser, onRolls) {
+  // beforeStep(step, planAtt, planDef): 주사위를 굴리기 직전 (사람이 직접 던질 때 기다림)
+  GW.battleRound = async function (st, b, chooser, onRolls, beforeStep) {
     const id = b.id, p = b.att;
     b.round++;
     const rec = { round: b.round, steps: [] };
@@ -432,6 +441,9 @@
       const att = GW.combatants(st, id, p, 'att');
       const def = GW.combatants(st, id, p, 'def');
       if (!att.length || !def.length) break;
+      const pa = rollPlan(att, 'att', def, step), pd = rollPlan(def, 'def', att, step);
+      if (!pa.length && !pd.length) continue;
+      if (beforeStep) await beforeStep(step, pa, pd);
       const ra = rollSide(att, 'att', def, step);
       const rd = rollSide(def, 'def', att, step);
       if (!ra.rolls.length && !rd.rolls.length) continue;

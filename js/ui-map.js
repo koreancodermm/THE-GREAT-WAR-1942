@@ -4,6 +4,7 @@
   const MAP = window.GW_MAP;
   const NS = 'http://www.w3.org/2000/svg';
   const MV = GW.MapView = {};
+  MV.hideIds = new Set(); // 이동 모션 중인 부대는 잠시 숨김
   let svg, vp, layers = {}, view = { x: 0, y: 0, k: 1 }, fitK = 1, handlers = {}, st = null;
   const pathEl = {};
 
@@ -28,6 +29,7 @@
       <pattern id="paper" width="256" height="256" patternUnits="userSpaceOnUse"><image href="${GW.paperTexture()}" width="256" height="256"/></pattern>
       <radialGradient id="ocean" cx=".5" cy=".45" r=".75"><stop offset="0" stop-color="#2f5f78"/><stop offset=".7" stop-color="#21465c"/><stop offset="1" stop-color="#163244"/></radialGradient>
       <pattern id="waves" width="40" height="16" patternUnits="userSpaceOnUse"><path d="M0 8 q5 -4 10 0 t10 0 t10 0 t10 0" fill="none" stroke="#b8e0ee" stroke-opacity=".07" stroke-width="1"/></pattern>
+      <radialGradient id="flashGrad"><stop offset="0" stop-color="#fffbe6"/><stop offset=".35" stop-color="#ffd76a" stop-opacity=".9"/><stop offset="1" stop-color="#ff7a2a" stop-opacity="0"/></radialGradient>
       <marker id="arrowhead" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker>
       ${sym}
     </defs>`;
@@ -182,8 +184,13 @@
   function hideTip() { const t = tip(); if (t) t.hidden = true; }
 
   // ---------- 그리기 ----------
+  let prevOwner = null, prevState = null;
   MV.render = function (state) {
     st = state;
+    const changed = [];
+    if (prevOwner && prevState === state) for (const id in st.owner) if (prevOwner[id] !== st.owner[id] && st.owner[id] !== 'NEU') changed.push([id, prevOwner[id], st.owner[id]]);
+    prevOwner = Object.assign({}, st.owner); prevState = state;
+    for (const [id, from, to] of changed) { MV.flag(id, to); if (MV.onCapture) MV.onCapture(id, from, to); }
     for (const r of MAP.regions) {
       if (r.k !== 'L') continue;
       const o = st.owner[r.id];
@@ -226,7 +233,7 @@
     const s = Math.min(14, Math.max(4, 16 / view.k)); // 지도 단위 칩 크기 (확대하면 화면에서 약 16px)
     let h = '';
     for (const r of MAP.regions) {
-      const us = st.units[r.id];
+      const us = MV.hideIds.size ? st.units[r.id].filter(u => !MV.hideIds.has(u.id)) : st.units[r.id];
       if (!us.length) continue;
       const groups = new Map();
       for (const u of us) {
@@ -283,17 +290,116 @@
     p.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], { duration: Math.min(500, ms || 400), fill: 'forwards' });
     setTimeout(() => { g.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 700, fill: 'forwards' }); setTimeout(() => g.remove(), 720); }, Math.max(900, (ms || 400) * 3));
   };
-  // 폭발 표시
-  MV.boom = function (id) {
+  // 폭발 표시: 섬광 · 충격파 · 불꽃 · 연기
+  MV.boom = function (id, big) {
     const r = GW.REG[id];
     const zin = view.k / fitK;
-    const s = Math.max(10, 30 / zin);
+    const s = Math.max(8, 26 / zin) * (big ? 1.4 : 1);
     const g = el('g', { class: 'boom', transform: `translate(${r.lx} ${r.ly})` }, layers.fx);
+    const flash = el('circle', { r: s * 1.3, fill: 'url(#flashGrad)' }, g);
+    flash.animate([{ opacity: 1, transform: 'scale(.2)' }, { opacity: .9, transform: 'scale(1)', offset: .15 }, { opacity: 0, transform: 'scale(1.3)' }], { duration: 700, fill: 'forwards' });
+    const ring = el('circle', { r: s, fill: 'none', stroke: '#fff3c8', 'stroke-width': s * .08 }, g);
+    ring.animate([{ transform: 'scale(.1)', opacity: .9 }, { transform: 'scale(1.8)', opacity: 0 }], { duration: 650, easing: 'ease-out', fill: 'forwards' });
     let d = '';
-    for (let i = 0; i < 16; i++) { const a = i * Math.PI / 8, rr = i % 2 ? s * .45 : s; d += (i ? 'L' : 'M') + (Math.cos(a) * rr).toFixed(1) + ' ' + (Math.sin(a) * rr).toFixed(1); }
-    el('path', { d: d + 'Z', fill: '#ffcf5a', stroke: '#a8322a', 'stroke-width': s * .08 }, g);
-    el('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-size': s * .8 }, g).textContent = '⚔️';
-    g.animate([{ transform: `translate(${r.lx}px, ${r.ly}px) scale(.3)`, opacity: 0 }, { transform: `translate(${r.lx}px, ${r.ly}px) scale(1.1)`, opacity: 1, offset: .25 }, { transform: `translate(${r.lx}px, ${r.ly}px) scale(1)`, opacity: 1, offset: .8 }, { opacity: 0 }], { duration: 1500, fill: 'forwards' });
-    setTimeout(() => g.remove(), 1550);
+    for (let i = 0; i < 18; i++) { const a = i * Math.PI / 9, rr = (i % 2 ? .38 : .75 + Math.random() * .35) * s; d += (i ? 'L' : 'M') + (Math.cos(a) * rr).toFixed(1) + ' ' + (Math.sin(a) * rr).toFixed(1); }
+    const fire = el('path', { d: d + 'Z', fill: '#ffb43a', stroke: '#c2401c', 'stroke-width': s * .06 }, g);
+    fire.animate([{ transform: 'scale(.2) rotate(0deg)', opacity: 1 }, { transform: 'scale(1.05) rotate(20deg)', opacity: 1, offset: .3 }, { transform: 'scale(.7) rotate(35deg)', opacity: 0 }], { duration: 900, fill: 'forwards' });
+    for (let i = 0; i < 7; i++) {
+      const sm = el('circle', { r: s * (.28 + Math.random() * .25), fill: i % 2 ? '#3b352c' : '#5a5246', opacity: 0 }, g);
+      const dx = (Math.random() - .5) * s * 1.6, dy = -s * (.6 + Math.random() * 1.2);
+      sm.animate([{ transform: 'translate(0,0) scale(.4)', opacity: 0 }, { opacity: .75, offset: .2 }, { transform: `translate(${dx}px,${dy}px) scale(1.6)`, opacity: 0 }], { duration: 1500 + Math.random() * 700, delay: 120 + i * 60, easing: 'ease-out', fill: 'forwards' });
+    }
+    for (let i = 0; i < 8; i++) {
+      const a = Math.random() * Math.PI * 2, L = s * (1 + Math.random());
+      const sp = el('circle', { r: s * .06, fill: '#ffe38a' }, g);
+      sp.animate([{ transform: 'translate(0,0)', opacity: 1 }, { transform: `translate(${Math.cos(a) * L}px,${Math.sin(a) * L}px)`, opacity: 0 }], { duration: 500 + Math.random() * 300, easing: 'ease-out', fill: 'forwards' });
+    }
+    setTimeout(() => g.remove(), 2400);
+  };
+
+  // 부대 이동 모션: 칩이 경로를 따라 행군·비행·항해
+  function curve(A, B, lift) {
+    const a = GW.REG[A], b = GW.REG[B];
+    let bx = b.lx;
+    if (Math.abs(bx - a.lx) > MAP.W / 2) bx += bx > a.lx ? -MAP.W : MAP.W;
+    const mx = (a.lx + bx) / 2, my = (a.ly + b.ly) / 2 - Math.hypot(bx - a.lx, b.ly - a.ly) * lift;
+    return { d: `M${a.lx} ${a.ly}Q${mx} ${my} ${bx} ${b.ly}`, dir: bx >= a.lx ? 1 : -1 };
+  }
+  MV.travel = function (A, B, units, owner, ms) {
+    return new Promise(res => {
+      if (!svg || !GW.REG[A] || !GW.REG[B] || !units.length) return res();
+      const U = GW.UNITS;
+      const types = units.map(u => typeof u === 'string' ? u : u.t);
+      const cnt = {};
+      types.forEach(t => { cnt[t] = (cnt[t] || 0) + 1; });
+      const kinds = Object.keys(cnt).sort((a, b) => U[b].c * cnt[b] - U[a].c * cnt[a]).slice(0, 3);
+      const air = types.every(t => U[t].cls === 'A');
+      const sea = !air && GW.isSea(B) && GW.isSea(A);
+      const { d, dir } = curve(A, B, air ? .32 : .16);
+      const P = GW.POWERS[owner];
+      const path = el('path', { d, fill: 'none', stroke: 'none' }, layers.fx);
+      const len = path.getTotalLength();
+      const s = Math.min(22, Math.max(5, 24 / view.k));
+      const g = el('g', { class: 'travel' }, layers.fx);
+      const trail = el('g', {}, layers.fx);
+      const items = kinds.map((t, i) => {
+        const it = el('g', {}, g);
+        if (air) el('ellipse', { class: 'tr-shadow', cx: 0, cy: s * .9, rx: s * .45, ry: s * .14, fill: '#000', opacity: .3 }, it);
+        const body = el('g', {}, it);
+        el('rect', { x: -s * .62, y: -s * .55, width: s * 1.24, height: s * 1.1, rx: s * .22, fill: P.light, stroke: P.dark, 'stroke-width': s * .06 }, body);
+        el('use', { href: `#sym-${t}`, x: -s * .5, y: -s * .5, width: s, height: s, style: `color:${P.color}`, transform: dir < 0 ? 'scale(-1 1)' : '' }, body);
+        if (cnt[t] > 1) { const tx = el('text', { x: s * .62, y: -s * .45, class: 'tr-n', 'font-size': s * .55 }, body); tx.textContent = cnt[t]; }
+        return { it, body, lag: i * s * 1.25 };
+      });
+      const dur = Math.max(260, ms || 700);
+      const t0 = performance.now();
+      let lastPuff = 0;
+      const ease = x => x < .5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+      function frame(tm) {
+        const k = Math.min(1, (tm - t0) / dur);
+        const e = ease(k);
+        items.forEach(({ it, body, lag }, i) => {
+          const L = Math.max(0, Math.min(len, e * (len + lag * 1) - lag));
+          const p = path.getPointAtLength(L);
+          let bob = 0, rot = 0;
+          if (air) bob = -s * .35 * Math.sin(Math.PI * Math.min(1, L / len));
+          else if (sea) { bob = Math.sin(tm / 160 + i) * s * .06; rot = Math.sin(tm / 220 + i) * 5; }
+          else bob = -Math.abs(Math.sin(tm / 95 + i)) * s * .14;
+          it.setAttribute('transform', `translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})`);
+          body.setAttribute('transform', `translate(0 ${bob.toFixed(1)}) rotate(${rot.toFixed(1)})`);
+          if (i === 0 && tm - lastPuff > 70 && k < .97) {
+            lastPuff = tm;
+            const c = el('circle', { cx: p.x, cy: p.y + (air ? 0 : s * .45), r: s * (sea ? .22 : .18), fill: sea ? '#e8f6ff' : air ? '#ffffff' : '#bfae86', opacity: air ? .35 : .6 }, trail);
+            c.animate([{ opacity: air ? .35 : .6, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(2.2)' }], { duration: 700, fill: 'forwards' });
+            setTimeout(() => c.remove(), 720);
+          }
+        });
+        if (k < 1) requestAnimationFrame(frame);
+        else {
+          g.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, fill: 'forwards' });
+          setTimeout(() => { g.remove(); path.remove(); setTimeout(() => trail.remove(), 700); }, 230);
+          res();
+        }
+      }
+      requestAnimationFrame(frame);
+    });
+  };
+
+  // 점령 깃발
+  MV.flag = function (id, owner) {
+    const r = GW.REG[id], P = GW.POWERS[owner];
+    if (!r || !P || !layers.fx) return;
+    const s = Math.max(7, 20 / (view.k / fitK));
+    const g = el('g', { class: 'flag', transform: `translate(${r.lx} ${r.ly})` }, layers.fx);
+    const glow = el('path', { d: r.d, fill: '#fff6c8', transform: `translate(${-r.lx} ${-r.ly})`, 'fill-rule': 'evenodd' }, g);
+    glow.animate([{ opacity: .75 }, { opacity: 0 }], { duration: 1300, fill: 'forwards' });
+    el('line', { x1: 0, y1: 0, x2: 0, y2: -s * 1.9, stroke: '#2b2416', 'stroke-width': s * .1, 'stroke-linecap': 'round' }, g);
+    const fl = el('g', {}, g);
+    el('path', { d: `M0 ${-s * 1.9}h${s * 1.3}l${-s * .25} ${s * .38}l${s * .25} ${s * .38}h${-s * 1.3}z`, fill: P.color, stroke: P.dark, 'stroke-width': s * .06 }, fl);
+    el('circle', { cx: s * .5, cy: -s * 1.52, r: s * .2, fill: P.light }, fl);
+    fl.animate([{ transform: `translateY(${s * 1.3}px) scaleY(.2)` }, { transform: 'translateY(0) scaleY(1)' }], { duration: 650, easing: 'cubic-bezier(.2,1.4,.5,1)', fill: 'forwards' });
+    fl.animate([{ transform: 'skewY(0deg)' }, { transform: 'skewY(-6deg)' }, { transform: 'skewY(3deg)' }, { transform: 'skewY(0deg)' }], { duration: 900, delay: 650, iterations: 2, composite: 'add' });
+    g.animate([{ opacity: 1 }, { opacity: 1, offset: .8 }, { opacity: 0 }], { duration: 3200, fill: 'forwards' });
+    setTimeout(() => g.remove(), 3250);
   };
 })();

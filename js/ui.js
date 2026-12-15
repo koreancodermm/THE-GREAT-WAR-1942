@@ -8,7 +8,7 @@
   const wait = ms => new Promise(r => setTimeout(r, ms));
 
   // ---------- 설정 ----------
-  const SET = Object.assign({ speed: 'normal', manualCas: false }, (() => { try { return JSON.parse(localStorage.getItem('gw-settings') || '{}'); } catch (e) { return {}; } })());
+  const SET = Object.assign({ speed: 'normal', manualCas: false, manualDice: true }, (() => { try { return JSON.parse(localStorage.getItem('gw-settings') || '{}'); } catch (e) { return {}; } })());
   const saveSet = () => { try { localStorage.setItem('gw-settings', JSON.stringify(SET)); } catch (e) { /* 무시 */ } };
   const DELAY = () => ({ slow: 650, normal: 300, fast: 60 }[SET.speed] || 300);
 
@@ -98,7 +98,12 @@
         else MV.focus(P[st.human].cap, 3);
       });
     }
-    GW.onLog = addLog;
+    GW.onLog = (item) => { addLog(item); if (item.kind === 'big' && !/전쟁이 시작/.test(item.txt)) news(item.txt); };
+    GW.SFX.ambient(true);
+    MV.onCapture = (id, from, to) => {
+      if (GW.ally(to, st.human)) GW.SFX.capture();
+      else if (from === st.human || (P[from] && GW.ally(from, st.human))) GW.SFX.lose();
+    };
     $('#log-list').innerHTML = '';
     st.log.slice(-60).forEach(addLog);
     sel = null; undo = []; placeType = null;
@@ -108,6 +113,12 @@
     loop();
   }
   $('#btn-menu').onclick = openMenu;
+  const sndBtn = $('#btn-sound');
+  const sndIcon = () => { sndBtn.textContent = GW.SFX.icon(); sndBtn.title = '소리: ' + GW.SFX.label(); };
+  sndIcon();
+  sndBtn.onclick = () => { GW.SFX.cycle(); sndIcon(); toast('소리: ' + GW.SFX.label(), 1400); GW.SFX.click(); };
+  // 버튼 누르는 소리
+  document.addEventListener('click', e => { if (e.target.closest && e.target.closest('.btn, .icon-btn, .pchip, .pcard')) GW.SFX.click(); }, true);
   $('#btn-overview').onclick = openOverview;
 
   // ---------- 진행 ----------
@@ -143,15 +154,21 @@
     return {
       onMove: async (p, A, B, units, kind) => {
         MV.arrow(A, B, kind === 'attack' ? '#ff5a46' : P[p].light, DELAY());
+        GW.SFX.move(units.map(u => u.t));
+        const dur = { slow: 950, normal: 650, fast: 260 }[SET.speed] || 650;
+        const ids = units.map(u => u.id);
+        ids.forEach(i => MV.hideIds.add(i));
         MV.redrawUnits();
-        if (SET.speed !== 'fast') await wait(DELAY());
+        const tr = MV.travel(A, B, units, p, dur).then(() => { ids.forEach(i => MV.hideIds.delete(i)); MV.redrawUnits(); });
+        if (SET.speed === 'slow') await tr;
+        else if (SET.speed === 'normal') await wait(dur * 0.55); // 다음 이동과 살짝 겹치게
       },
       phase: async (ph) => { st.phase = ph; renderTop(); await wait(DELAY() / 2); },
       runBattle: async (b) => {
         const humanInvolved = st.units[b.id].some(u => u.o === st.human) || st.owner[b.id] === st.human;
-        MV.boom(b.id);
-        if (humanInvolved) { await openBattle(b, 'defend'); }
-        else { await GW.AI.autoBattle(st, b); MV.render(st); await wait(DELAY()); }
+        MV.boom(b.id, humanInvolved);
+        if (humanInvolved) { GW.SFX.explosion(0.6); await wait(500); await openBattle(b, 'defend'); }
+        else { GW.SFX.distant(); await GW.AI.autoBattle(st, b); MV.render(st); await wait(DELAY()); }
       },
       pause: async () => { MV.render(st); await wait(DELAY() / 2); },
     };
@@ -160,6 +177,7 @@
     const el = $('#turn-banner');
     el.innerHTML = `<div class="tb-inner">${GW.emblemSvg(p, 56)}<div><div class="t2">${GW.dateLabel(st.round)} · ${st.round}라운드</div><div class="t1">${P[p].full}${p === st.human ? ' — 당신의 차례' : '의 차례'}</div></div></div>`;
     el.hidden = false;
+    GW.SFX.turn(p === st.human);
     return wait(SET.speed === 'fast' ? 700 : 1500).then(() => { el.hidden = true; });
   }
 
@@ -241,7 +259,9 @@
     box.querySelectorAll('.qty button').forEach(b => b.onclick = () => {
       const t = b.dataset.t, n = +b.dataset.n;
       if (n > 0 && t !== 'fac' && nBought >= cap) toast('공업 지대 생산 한도를 넘었어요. 남는 부대는 다음 턴으로 미뤄져요.');
+      const before = st.pp[h];
       GW.buy(st, h, t, n);
+      if (st.pp[h] !== before) (n > 0 ? GW.SFX.coin : GW.SFX.unbuy)();
       renderShop(box); renderTop();
     });
     $('#btn-clear').onclick = () => { for (const [t, n] of Object.entries(st.bought)) GW.buy(st, h, t, -n); renderShop(box); renderTop(); };
@@ -262,7 +282,7 @@
       <div class="plist">${items.map(([t, n]) => `<div class="pchip ${t === placeType ? 'sel' : ''}" data-t="${t}">${GW.unitSvg(t, P[h].color, 26)}${U[t].name} ×${n}</div>`).join('')}</div>
       <div class="phase-actions"><button class="btn small" id="btn-auto">자동 배치</button><button class="btn primary" id="btn-next">턴 종료 ▶</button></div>`;
     box.querySelectorAll('.pchip').forEach(c => c.onclick = () => { placeType = c.dataset.t; renderPlace(box); updateHighlights(); });
-    $('#btn-auto').onclick = () => { GW.AI.place(st, h); MV.render(st); renderAll(); };
+    $('#btn-auto').onclick = () => { GW.AI.place(st, h); GW.SFX.stamp(); MV.render(st); renderAll(); };
     $('#btn-next').onclick = endHumanTurn;
     updateHighlights();
   }
@@ -385,7 +405,7 @@
     const myTurn = !aiRunning && GW.cur(st) === st.human;
     if (myTurn && st.phase === 'place' && placeType) {
       const err = GW.place(st, st.human, placeType, id);
-      if (!err) { MV.render(st); sel = { id, picks: {} }; renderAll(); return; }
+      if (!err) { GW.SFX.stamp(); MV.render(st); sel = { id, picks: {} }; renderAll(); return; }
     }
     if (myTurn && (st.phase === 'combat' || st.phase === 'noncombat') && sel && id !== sel.id) {
       const us = pickedUnits();
@@ -394,8 +414,13 @@
         const A = sel.id;
         const res = GW.moveUnits(st, st.human, us.map(u => u.id), A, id);
         if (res.failed.length) toast(`${res.failed.length}개는 못 움직였어요: ${res.failed[0].why}`, 4000);
-        if (res.moved.length) MV.arrow(A, id, targetCache.atk.includes(id) ? '#ff5a46' : '#ffe27a', 300);
-        else undo.pop();
+        if (res.moved.length) {
+          MV.arrow(A, id, targetCache.atk.includes(id) ? '#ff5a46' : '#ffe27a', 300);
+          GW.SFX.move(res.moved.map(u => u.t));
+          const ids = res.moved.map(u => u.id);
+          ids.forEach(i => MV.hideIds.add(i));
+          MV.travel(A, id, res.moved, st.human, 600).then(() => { ids.forEach(i => MV.hideIds.delete(i)); MV.redrawUnits(); });
+        } else undo.pop();
         MV.render(st);
         sel = { id: A, picks: {} };
         if (!myMovable(A).some(u => u.mv > 0 || (GW.isSea(A) && U[u.t].cls === 'L'))) sel = { id, picks: {} };
@@ -405,10 +430,11 @@
       if (us.length) {
         // 갈 수 없는 곳: 이유 알려 주기
         const c = GW.checkMove(st, st.human, us[0], sel.id, id, st.phase);
-        if (!c.ok && st.units[id].every(u => u.o !== st.human)) { toast(c.why); return; }
+        if (!c.ok && st.units[id].every(u => u.o !== st.human)) { GW.SFX.error(); toast(c.why); return; }
       }
     }
     sel = { id, picks: {} };
+    GW.SFX.select();
     renderRegion(); updateHighlights();
   }
   function tooltip(id) {
@@ -468,17 +494,262 @@
 
   // ---------- 전투 창 ----------
   async function startHumanBattle(id) {
+    MV.focus(id, 4); MV.boom(id, true); GW.SFX.explosion(0.7);
+    await wait(450);
     const b = GW.newBattle(st, id);
     await openBattle(b, 'attack');
     battleDone[id] = { win: '✅ 승리', lose: '❌ 패배', retreat: '🏳️ 퇴각', draw: '➖ 교착', held: '➖ 교착' }[b.result] || '끝';
     MV.render(st); GW.save(st); renderAll();
   }
-  function dieHtml(n, hit, rolling) {
+  function dieHtml(n, hit) {
     const pips = { 1: [5], 2: [1, 9], 3: [1, 5, 9], 4: [1, 3, 7, 9], 5: [1, 3, 5, 7, 9], 6: [1, 3, 4, 6, 7, 9] }[n];
     let h = '';
     for (let i = 1; i <= 9; i++) h += `<i style="visibility:${pips.includes(i) ? 'visible' : 'hidden'}"></i>`;
-    return `<span class="die ${hit ? 'hit' : ''} ${rolling ? 'rolling' : ''}">${h}</span>`;
+    return `<span class="die ${hit ? 'hit' : ''}">${h}</span>`;
   }
+  const PIPS = { 1: [5], 2: [3, 7], 3: [3, 5, 7], 4: [1, 3, 7, 9], 5: [1, 3, 5, 7, 9], 6: [1, 3, 4, 6, 7, 9] };
+  const faceHtml = n => `<div class="f f${n}">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => `<i${PIPS[n].includes(i) ? ' class="on"' : ''}></i>`).join('')}</div>`;
+  const CUBE = `<div class="cube">${[1, 2, 3, 4, 5, 6].map(faceHtml).join('')}</div>`;
+  // 각 숫자가 위(화면 쪽)를 보게 하는 회전
+  const FACE_ROT = { 1: [0, 0], 6: [0, 180], 3: [0, -90], 4: [0, 90], 5: [-90, 0], 2: [90, 0] };
+  const SPD = () => ({ slow: 1.35, normal: 1, fast: 0.55 }[SET.speed] || 1);
+
+  // ---------- 주사위 판 ----------
+  function makeTray(el) {
+    el.innerHTML = `<div class="tray-felt"><div class="tray-line"></div><span class="tray-tag enemy"></span><span class="tray-tag mine"></span>
+      <div class="tray-dice"></div><div class="cup" tabindex="0" hidden><div class="cup-body"><span class="cup-n"></span></div><div class="cup-rim"></div></div><div class="tray-hint" hidden></div></div>`;
+    const felt = el.querySelector('.tray-felt'), diceL = el.querySelector('.tray-dice'), cup = el.querySelector('.cup'), hint = el.querySelector('.tray-hint');
+    const T = { el, felt };
+    T.tags = (enemyTxt, mineTxt) => { el.querySelector('.tray-tag.enemy').textContent = enemyTxt; el.querySelector('.tray-tag.mine').textContent = mineTxt; };
+    T.clear = () => {
+      for (const d of diceL.children) d.animate([{ opacity: 1 }, { opacity: 0, transform: d.style.transform + ' translateY(6px)' }], { duration: 220, fill: 'forwards' });
+      const old = [...diceL.children];
+      setTimeout(() => old.forEach(d => d.remove()), 230);
+    };
+    // 컵: 꾹 눌러 흔들고 놓으면 던짐. onThrow({x,y,vx,vy,power})
+    let shake = null;
+    T.showCup = (n, text, onThrow) => {
+      T.cancelCup();
+      cup.hidden = false; hint.hidden = false;
+      hint.innerHTML = text || '🎲 <b>컵을 꾹 눌러 흔들고, 놓으면 던져요</b> <small>(스페이스 바도 돼요)</small>';
+      cup.querySelector('.cup-n').textContent = '×' + n;
+      const W = felt.clientWidth, H = felt.clientHeight;
+      const home = { x: W - 70, y: H - 58 };
+      cup.style.transform = `translate(${home.x}px, ${home.y}px)`;
+      let pos = { ...home }, hist = [], power = 0, held = false;
+      const start = (e) => {
+        if (held) return;
+        held = true; power = 0; hist = [];
+        cup.classList.add('shaking');
+        if (e && e.pointerId != null) { try { cup.setPointerCapture(e.pointerId); } catch (x) { /* 무시 */ } }
+        shake = setInterval(() => { power = Math.min(1, power + 0.06); GW.SFX.rattle(0.5 + power); cup.style.setProperty('--amp', (3 + power * 7) + 'deg'); }, 75);
+      };
+      const move = (e) => {
+        if (!held || e.pointerId == null) return;
+        const b = felt.getBoundingClientRect();
+        pos = { x: Math.max(0, Math.min(W - 60, e.clientX - b.left - 30)), y: Math.max(0, Math.min(H - 56, e.clientY - b.top - 30)) };
+        cup.style.transform = `translate(${pos.x}px, ${pos.y}px)`;
+        hist.push({ x: pos.x, y: pos.y, t: performance.now() }); if (hist.length > 6) hist.shift();
+      };
+      const release = () => {
+        if (!held) return;
+        held = false; clearInterval(shake);
+        cup.classList.remove('shaking');
+        let vx = -1, vy = -0.6;
+        if (hist.length > 1) { const a = hist[0], b = hist[hist.length - 1]; const dt = Math.max(16, b.t - a.t); vx = (b.x - a.x) / dt; vy = (b.y - a.y) / dt; }
+        cup.classList.add('tip');
+        setTimeout(() => { cup.classList.remove('tip'); cup.hidden = true; hint.hidden = true; }, 260);
+        cleanup();
+        onThrow({ x: pos.x + 28, y: pos.y + 20, vx, vy, power: Math.max(0.3, power) });
+      };
+      const key = (e) => {
+        if (e.code !== 'Space' && e.code !== 'Enter') return;
+        e.preventDefault();
+        if (e.type === 'keydown' && !e.repeat) start(); else if (e.type === 'keyup') release();
+      };
+      function cleanup() {
+        cup.onpointerdown = cup.onpointermove = cup.onpointerup = cup.onpointercancel = null;
+        window.removeEventListener('keydown', key); window.removeEventListener('keyup', key);
+      }
+      cup.onpointerdown = e => { e.preventDefault(); start(e); };
+      cup.onpointermove = move;
+      cup.onpointerup = release; cup.onpointercancel = release;
+      window.addEventListener('keydown', key); window.addEventListener('keyup', key);
+      T.cancelCup = () => { cleanup(); clearInterval(shake); cup.hidden = true; hint.hidden = true; held = false; };
+    };
+    T.cancelCup = () => { cup.hidden = true; hint.hidden = true; };
+    // 주사위 던지기 애니메이션. rolls: [{roll, hit}], zone: 'mine'|'enemy'
+    T.throwDice = (rolls, zone, from) => {
+      if (!rolls.length) return Promise.resolve();
+      const W = felt.clientWidth, H = felt.clientHeight;
+      const size = rolls.length > 18 ? 18 : rolls.length > 10 ? 22 : 26;
+      const top = zone === 'enemy' ? 8 : H / 2 + 6, h = H / 2 - 14 - size;
+      const cols = Math.max(1, Math.floor((W - 30) / (size + 10)));
+      const slots = [];
+      for (let i = 0; i < cols * Math.max(1, Math.floor(h / (size + 8)) + 1); i++) slots.push(i);
+      for (let i = slots.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [slots[i], slots[j]] = [slots[j], slots[i]]; }
+      const rowsN = Math.max(1, Math.floor(h / (size + 8)) + 1);
+      const src = from || (zone === 'enemy' ? { x: 10, y: -30, vx: 1, vy: 0.5, power: 0.7 } : { x: W - 60, y: H - 40, vx: -1, vy: -0.5, power: 0.7 });
+      const k = SPD();
+      const proms = rolls.map((r, i) => {
+        const slot = slots[i % slots.length];
+        const cx = 15 + (slot % cols) * ((W - 30 - size) / Math.max(1, cols - 1 || 1)) + (Math.random() - .5) * 8;
+        const cy = top + (Math.floor(slot / cols) % rowsN) * (h / Math.max(1, rowsN - 1 || 1)) + (Math.random() - .5) * 6;
+        const d = document.createElement('div');
+        d.className = 'd3';
+        d.style.setProperty('--s', size + 'px');
+        d.innerHTML = CUBE;
+        diceL.appendChild(d);
+        const cube = d.firstChild;
+        const [fx, fy] = FACE_ROT[r.roll];
+        const spin = 2 + Math.floor(src.power * 3 + Math.random() * 2);
+        const z = (Math.random() - .5) * 40;
+        const rx0 = Math.random() * 360, ry0 = Math.random() * 360;
+        const dur = (850 + Math.random() * 350) * k;
+        const sx = src.x + (Math.random() - .5) * 20, sy = src.y + (Math.random() - .5) * 20;
+        const mx = (sx + cx) / 2 + src.vx * 30, my = Math.min(sy, cy) - 30 - src.power * 30;
+        d.animate([
+          { transform: `translate(${sx}px, ${sy}px) scale(1.5)`, opacity: 0 },
+          { transform: `translate(${mx}px, ${my}px) scale(1.35)`, opacity: 1, offset: .35 },
+          { transform: `translate(${cx}px, ${cy}px) scale(1)`, opacity: 1, offset: .68 },
+          { transform: `translate(${cx + src.vx * 6}px, ${cy - 7}px) scale(1.06)`, opacity: 1, offset: .82 },
+          { transform: `translate(${cx}px, ${cy}px) scale(1)`, opacity: 1 },
+        ], { duration: dur, delay: i * 18 * k, easing: 'cubic-bezier(.25,.6,.35,1)', fill: 'forwards' });
+        cube.animate([
+          { transform: `rotateZ(0deg) rotateX(${rx0}deg) rotateY(${ry0}deg)` },
+          { transform: `rotateZ(${z}deg) rotateX(${fx + 360 * spin}deg) rotateY(${fy + 360 * (spin - 1)}deg)` },
+        ], { duration: dur * .9, delay: i * 18 * k, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'forwards' });
+        d._r = r;
+        return wait(dur + i * 18 * k);
+      });
+      setTimeout(() => GW.SFX.diceLand(rolls.length), 300 * k);
+      return Promise.all(proms);
+    };
+    T.reveal = (zone) => {
+      for (const d of diceL.children) {
+        if (!d._r || d._zone) continue;
+        d._zone = zone;
+        d.classList.add(d._r.hit ? 'hit' : 'miss');
+      }
+    };
+    return T;
+  }
+
+  // ---------- 전장 장면 ----------
+  function makeStage(el, b) {
+    const sea = GW.isSea(b.id);
+    el.className = 'bt-stage ' + (sea ? 'sea' : 'land');
+    el.innerHTML = `<div class="stg-sky"></div><div class="stg-ground"></div><div class="stg-units att"></div><div class="stg-units def"></div><div class="stg-fx"></div>`;
+    const S = { el, sprites: new Map() };
+    const fxL = el.querySelector('.stg-fx');
+    S.sync = (animate) => {
+      const seen = new Set();
+      let deaths = 0;
+      for (const side of ['att', 'def']) {
+        const box = el.querySelector('.stg-units.' + side);
+        const units = GW.combatants(st, b.id, b.att, side).slice().sort((a, c) => U[a.t].order - U[c.t].order);
+        const W = box.clientWidth || 300, H = el.clientHeight || 120;
+        const shown = units.slice(0, 16);
+        const air = shown.filter(u => U[u.t].cls === 'A'), grd = shown.filter(u => U[u.t].cls !== 'A');
+        const place = (list, yBase, rowH) => list.forEach((u, i) => {
+          seen.add(u.id);
+          const per = Math.max(1, Math.ceil(list.length / 2));
+          const row = Math.floor(i / per), col = i % per;
+          const sp = per > 1 ? (W - 50) / (per - 1) : 0;
+          let x = 8 + col * Math.min(sp, 46) + row * 18;
+          if (side === 'def') x = W - 44 - (x - 8);
+          const y = yBase + row * rowH;
+          let s = S.sprites.get(u.id);
+          if (!s) {
+            s = document.createElement('div');
+            s.className = 'spr ' + side + ' c-' + U[u.t].cls;
+            s.innerHTML = `<div class="spr-in">${GW.unitSvg(u.t, P[u.o].color, 38)}</div>`;
+            box.appendChild(s);
+            S.sprites.set(u.id, s);
+            s.animate([{ opacity: 0, transform: `translate(${x + (side === 'att' ? -40 : 40)}px, ${y}px)` }, { opacity: 1, transform: `translate(${x}px, ${y}px)` }], { duration: 450 + Math.random() * 200, easing: 'ease-out' });
+          }
+          s.style.transform = `translate(${x}px, ${y}px)`;
+          s._x = x; s._y = y; s._side = side; s._t = u.t;
+          s.classList.toggle('dmg', u.t === 'bb' && u.hp === 1);
+        });
+        place(air, 4, 20);
+        place(grd, sea ? H - 64 : H - 70, 22);
+        const more = units.length - shown.length;
+        let m = box.querySelector('.spr-more');
+        if (more > 0) { if (!m) { m = document.createElement('span'); m.className = 'spr-more'; box.appendChild(m); } m.textContent = '+' + more; } else if (m) m.remove();
+      }
+      for (const [id, s] of S.sprites) {
+        if (seen.has(id)) continue;
+        S.sprites.delete(id);
+        if (!animate) { s.remove(); continue; }
+        deaths++;
+        S.explode(s);
+        s.classList.add('dying');
+        setTimeout(() => s.remove(), 1100);
+      }
+      return deaths;
+    };
+    const center = s => {
+      const box = s.parentElement.getBoundingClientRect(), st0 = el.getBoundingClientRect();
+      return { x: box.left - st0.left + s._x + 19, y: box.top - st0.top + s._y + 19 };
+    };
+    S.explode = (s) => {
+      const c = center(s);
+      const e = document.createElement('div');
+      e.className = 'stg-boom';
+      e.style.left = c.x + 'px'; e.style.top = c.y + 'px';
+      fxL.appendChild(e);
+      setTimeout(() => e.remove(), 1000);
+    };
+    // 한쪽이 쏘기: shooters 굴린 기록, hits 명중 기록
+    S.fire = async (side, rolls) => {
+      if (!rolls.length) return;
+      const k = SPD();
+      const shooters = rolls.map(r => S.sprites.get(r.id)).filter(Boolean);
+      const targets = [...S.sprites.values()].filter(s => s._side !== side);
+      GW.SFX.fire(rolls.map(r => r.t), 1);
+      rolls.forEach((r, i) => {
+        const s = S.sprites.get(r.id);
+        if (!s) return;
+        setTimeout(() => {
+          s.classList.remove('shoot'); void s.offsetWidth; s.classList.add('shoot');
+          if (!targets.length) return;
+          const tg = targets[Math.floor(Math.random() * targets.length)];
+          const a = center(s), z = center(tg);
+          const tr = document.createElement('div');
+          const air = U[r.t].cls === 'A', bomb = r.t === 'bmb', big = ['art', 'bb', 'arm', 'cv', 'dd'].includes(r.t);
+          tr.className = 'tracer ' + (bomb ? 'bomb' : big ? 'shell' : 'bullet');
+          const dx = z.x - a.x + (Math.random() - .5) * 14, dy = z.y - a.y + (Math.random() - .5) * 10;
+          const ang = Math.atan2(dy, dx) * 180 / Math.PI;
+          tr.style.left = a.x + 'px'; tr.style.top = a.y + 'px';
+          fxL.appendChild(tr);
+          const dur = (big ? 420 : 260) * k;
+          const mid = big && !air ? -40 : 0;
+          tr.animate([
+            { transform: `translate(0,0) rotate(${ang}deg)`, opacity: 1 },
+            { transform: `translate(${dx / 2}px, ${dy / 2 + mid}px) rotate(${ang}deg)`, opacity: 1, offset: .5 },
+            { transform: `translate(${dx}px, ${dy}px) rotate(${ang}deg)`, opacity: .9 },
+          ], { duration: dur, easing: 'linear', fill: 'forwards' });
+          setTimeout(() => {
+            tr.remove();
+            if (r.hit) {
+              tg.classList.remove('hurt'); void tg.offsetWidth; tg.classList.add('hurt');
+              const e = document.createElement('div'); e.className = 'stg-hit'; e.style.left = z.x + 'px'; e.style.top = z.y + 'px'; fxL.appendChild(e); setTimeout(() => e.remove(), 600);
+            } else {
+              const e = document.createElement('div'); e.className = sea ? 'stg-splash' : 'stg-dust'; e.style.left = (z.x + (Math.random() - .5) * 30) + 'px'; e.style.top = (z.y + 14) + 'px'; fxL.appendChild(e); setTimeout(() => e.remove(), 700);
+            }
+          }, dur);
+        }, i * 55 * k + Math.random() * 60);
+      });
+      void shooters;
+      await wait((rolls.length * 55 + 520) * k);
+      if (rolls.some(r => r.hit)) { GW.SFX.hit(); shakeEl(el.closest('.battle-box')); }
+      else if (sea) GW.SFX.splash();
+    };
+    return S;
+  }
+  function shakeEl(e) { if (!e) return; e.classList.remove('shake'); void e.offsetWidth; e.classList.add('shake'); }
+
   function openBattle(b, mode) {
     return new Promise(resolve => {
       const box = $('#battle-box');
@@ -486,31 +757,48 @@
       const human = st.human;
       const attHuman = b.att === human;
       const defP = b.def;
-      let lastRolls = null, rolling = false, pickState = null, auto = mode === 'defend' && !SET.manualCas, msg = '';
+      let lastRolls = null, rolling = false, pickState = null, msg = '';
+      let auto = mode === 'defend' && !SET.manualCas && !SET.manualDice;
       const startA = countTypes(b.startAtt), startD = countTypes(b.startDef);
       function countTypes(arr) { const c = {}; arr.forEach(t => { c[t] = (c[t] || 0) + 1; }); return c; }
+      box.innerHTML = `<div class="bt-head"></div><div class="bt-stage"></div><div class="bt-tray"></div><div class="bt-body"></div>`;
+      const stage = makeStage(box.querySelector('.bt-stage'), b);
+      const tray = makeTray(box.querySelector('.bt-tray'));
+      const enemyP = attHuman ? defP : b.att;
+      tray.tags(`${P[enemyP] ? P[enemyP].name : '적'}의 주사위`, '나의 주사위');
+      const body = box.querySelector('.bt-body');
+      let throwWaiter = null, preThrown = null;
+      const myRollers = () => {
+        const att = GW.combatants(st, b.id, b.att, 'att'), def = GW.combatants(st, b.id, b.att, 'def');
+        if (!att.length || !def.length) return 0;
+        const plan = attHuman ? GW.rollPlan(att, 'att', def, 'main') : GW.rollPlan(def, 'def', att, 'main');
+        return plan.length;
+      };
+      const manual = () => SET.manualDice && !auto;
+
       function sideHtml(side) {
         const units = GW.combatants(st, b.id, b.att, side);
         const now = countTypes(units.map(u => u.t));
         const start = side === 'att' ? startA : startD;
         const owner = side === 'att' ? b.att : defP;
         const rolls = lastRolls ? (side === 'att' ? lastRolls.ra : lastRolls.rd).rolls : [];
-        let h = `<h3>${GW.emblemSvg(owner, 28)} ${P[owner] ? P[owner].name : '적'} <span class="role">${side === 'att' ? '공격' : '방어'}</span></h3><div class="bt-units">`;
-        let artBoost = side === 'att' ? (now.art || 0) : 0;
+        let h = `<h3>${GW.emblemSvg(owner, 28)} ${P[owner] ? P[owner].name : '적'} <span class="role">${side === 'att' ? '공격' : '방어'}${owner === human ? ' · 나' : ''}</span></h3><div class="bt-units">`;
+        const artBoost = side === 'att' ? (now.art || 0) : 0;
         for (const t of Object.keys(start).sort((a, c) => U[a].order - U[c].order)) {
           const n = now[t] || 0;
-          let v = side === 'att' ? U[t].a : U[t].d;
+          const v = side === 'att' ? U[t].a : U[t].d;
           let vtxt = `${v}이하 명중`;
           if (t === 'inf' && side === 'att' && artBoost) vtxt = `${Math.min(artBoost, n)}명은 2이하 (포병 지원)`;
-          const dmg = units.filter(u => u.t === 'bb' && u.hp === 1).length;
-          h += `<div class="bt-u ${n ? '' : 'dead'}">${GW.unitSvg(t, P[owner] ? P[owner].color : '#999', 30)}<div><b>${U[t].name}</b> <span class="hitv">${v > 0 ? vtxt : '싸우지 못함'}${dmg ? ` · 손상 ${dmg}` : ''}</span></div><span class="cnt">${n}<small style="color:#999">/${start[t]}</small></span>
-            <div class="dice-row">${rolls.filter(r => r.t === t).map(r => dieHtml(r.roll, r.hit, rolling)).join('')}</div></div>`;
+          const dmg = units.filter(u => u.t === t && u.t === 'bb' && u.hp === 1).length;
+          h += `<div class="bt-u ${n ? '' : 'dead'}">${GW.unitSvg(t, P[owner] ? P[owner].color : '#999', 26)}<div><b>${U[t].name}</b> <span class="hitv">${v > 0 ? vtxt : '싸우지 못함'}${dmg ? ` · 손상 ${dmg}` : ''}</span></div><span class="cnt">${n}<small style="color:#999">/${start[t]}</small></span>
+            <div class="dice-row">${rolls.filter(r => r.t === t).map(r => dieHtml(r.roll, r.hit)).join('')}</div></div>`;
         }
         return h + '</div>';
       }
       function draw() {
         const over = b.over;
         const canRet = attHuman && GW.canRetreat(st, b) && !rolling;
+        box.querySelector('.bt-head').innerHTML = `<h2>${GW.isSea(b.id) ? '🌊 해전' : '⚔️ 지상전'} — ${GW.REG[b.id].n}</h2><span class="bt-round">${b.round ? b.round + '라운드' : '전투 준비'}</span>`;
         let res = '';
         if (over) {
           const won = (b.result === 'win') === attHuman;
@@ -518,23 +806,27 @@
           res = `<div class="bt-result ${b.result === 'draw' || b.result === 'held' ? '' : (won || (!attHuman && b.result === 'retreat') ? 'win' : 'lose')}">${txt}</div>`;
           if (GW.isSea(b.id) && b.result === 'win' && attHuman) res = `<div class="bt-result win">해전 승리! 바다를 장악했어요</div>`;
         }
-        box.innerHTML = `<div class="bt-head"><h2>${GW.isSea(b.id) ? '🌊 해전' : '⚔️ 지상전'} — ${GW.REG[b.id].n}</h2><span class="bt-round">${b.round ? b.round + '라운드' : '전투 준비'}</span></div>
-          <div class="bt-sides"><div class="bt-side">${sideHtml('att')}</div><div class="bt-vs">VS</div><div class="bt-side">${sideHtml('def')}</div></div>
-          <div class="bt-log">${msg || (b.round ? '' : '양쪽 부대가 마주 섰어요. 주사위를 굴려 싸우세요!')}</div>
+        const idleManual = !over && !rolling && !pickState && manual();
+        body.innerHTML = `<div class="bt-sides"><div class="bt-side">${sideHtml('att')}</div><div class="bt-vs">VS</div><div class="bt-side">${sideHtml('def')}</div></div>
+          <div class="bt-log">${msg || (b.round ? '' : '양쪽 부대가 마주 섰어요. 주사위를 던져 싸우세요!')}</div>
           ${pickState ? pickHtml() : ''}
           ${res}
           <div class="modal-actions">
             ${over ? '<button class="btn primary" id="bt-close">확인</button>' : `
               ${canRet ? '<button class="btn" id="bt-ret">🏳️ 퇴각</button>' : ''}
-              ${pickState ? '' : `<button class="btn" id="bt-auto" ${rolling ? 'disabled' : ''}>${auto ? '⏸ 멈추기' : '⏩ 끝까지 자동'}</button>
-              <button class="btn primary" id="bt-roll" ${rolling || auto ? 'disabled' : ''}>🎲 주사위 굴리기</button>`}`}
+              ${pickState ? '' : `<button class="btn" id="bt-auto" ${rolling && !auto && !awaitingThrow ? 'disabled' : ''}>${auto ? '⏸ 멈추기' : '⏩ 끝까지 자동'}</button>
+              <button class="btn primary" id="bt-roll" ${(rolling && !awaitingThrow) || auto ? 'disabled' : ''}>${manual() ? '⚡ 바로 굴리기' : '🎲 주사위 굴리기'}</button>`}`}
           </div>`;
         const c = $('#bt-close');
-        if (c) c.onclick = () => { $('#battle').hidden = true; GW.reportBattle(st, b); resolve(); };
-        const r = $('#bt-roll'); if (r) r.onclick = () => roll();
-        const a = $('#bt-auto'); if (a) a.onclick = () => { auto = !auto; draw(); if (auto) roll(); };
-        const rt = $('#bt-ret'); if (rt) rt.onclick = () => { GW.retreat(st, b); msg = '부대가 들어왔던 곳으로 물러났어요.'; MV.render(st); draw(); };
+        if (c) c.onclick = () => { tray.cancelCup(); $('#battle').hidden = true; GW.reportBattle(st, b); resolve(); };
+        const r = $('#bt-roll'); if (r) r.onclick = () => { GW.SFX.click(); if (throwWaiter) { tray.cancelCup(); const w = throwWaiter; throwWaiter = null; w(null); } else { tray.cancelCup(); preThrown = 'quick'; roll(); } };
+        const a = $('#bt-auto'); if (a) a.onclick = () => { auto = !auto; GW.SFX.click(); if (auto && throwWaiter) { tray.cancelCup(); const w = throwWaiter; throwWaiter = null; w(null); } else if (auto) { tray.cancelCup(); roll(); } draw(); };
+        const rt = $('#bt-ret'); if (rt) rt.onclick = () => { tray.cancelCup(); GW.retreat(st, b); msg = '부대가 들어왔던 곳으로 물러났어요.'; MV.render(st); stage.sync(false); draw(); };
         if (pickState) bindPick();
+        if (idleManual && !throwWaiter) {
+          const n = myRollers();
+          if (n) tray.showCup(n, null, (v) => { preThrown = v; roll(); });
+        }
       }
       function pickHtml() {
         const ps = pickState;
@@ -544,8 +836,9 @@
           <div class="modal-actions"><button class="btn small" id="cas-auto">자동으로 고르기</button><button class="btn primary small" id="cas-ok">확정</button></div></div>`;
       }
       function bindPick() {
-        box.querySelectorAll('.cas-btn').forEach(e => e.onclick = () => {
+        body.querySelectorAll('.cas-btn').forEach(e => e.onclick = () => {
           const id = +e.dataset.u;
+          GW.SFX.click();
           if (pickState.picked.has(id)) pickState.picked.delete(id); else pickState.picked.add(id);
           pickState.err = ''; draw();
         });
@@ -554,7 +847,7 @@
           const ps = pickState;
           const list = ps.units.filter(u => ps.picked.has(u.id)).map(u => ({ u, dmg: u.t === 'bb' && u.hp === 2 }));
           const err = GW.validCasualties(ps.units, ps.hits, list);
-          if (err) { ps.err = err; draw(); return; }
+          if (err) { ps.err = err; GW.SFX.error(); draw(); return; }
           pickState = null; ps.done(list);
         };
       }
@@ -567,32 +860,63 @@
         return new Promise(done => {
           const def = GW.autoCasualties(units, hits, side === 'att' && keepLand);
           pickState = { units, hits, keepLand, picked: new Set(def.map(x => x.u.id)), done, err: '' };
-          rolling = false; draw();
+          draw();
         });
       };
+      // 주사위 던지기 직전: 내 주사위가 있으면 컵을 흔들어 던지길 기다림
+      const beforeStep = async (step, pa, pd) => {
+        tray.clear();
+        const mine = attHuman ? pa : pd;
+        if (!manual()) { lastThrow = null; preThrown = null; await wait(120); return; }
+        if (!mine.length) { lastThrow = null; await wait(120); return; }
+        if (preThrown) { lastThrow = preThrown === 'quick' ? null : preThrown; preThrown = null; return; }
+        msg = step === 'surprise' ? '🔱 잠수함 기습 사격! 내 잠수함 주사위를 던지세요.' : '다음 사격! 주사위를 던지세요.';
+        awaitingThrow = true; draw();
+        lastThrow = await new Promise(res => {
+          throwWaiter = res;
+          tray.showCup(mine.length, step === 'surprise' ? '🔱 <b>잠수함 기습!</b> 컵을 흔들어 던지세요' : null, v => { if (throwWaiter) { const w = throwWaiter; throwWaiter = null; w(v); } });
+        });
+        awaitingThrow = false;
+      };
+      let lastThrow = null, awaitingThrow = false;
       async function roll() {
         if (rolling || b.over) return;
-        rolling = true; msg = '주사위를 굴리는 중…';
-        const dl = { slow: 900, normal: 650, fast: 250 }[SET.speed] || 650;
+        rolling = true; msg = manual() ? '주사위를 던졌어요!' : '주사위를 굴리는 중…'; draw();
+        const k = SPD();
         await GW.battleRound(st, b, chooser, async (step, ra, rd) => {
-          lastRolls = { ra, rd };
-          rolling = true; draw();
-          await wait(dl);
-          rolling = false;
+          stage.sync(true);
+          const mineR = attHuman ? ra : rd, enemyR = attHuman ? rd : ra;
+          // 주사위가 판 위로
+          await Promise.all([
+            tray.throwDice(mineR.rolls, 'mine', lastThrow),
+            wait(150 * k).then(() => tray.throwDice(enemyR.rolls, 'enemy')),
+          ]);
+          lastThrow = null;
+          tray.reveal('x');
           const ha = ra.hits.sub + ra.hits.air + ra.hits.gen, hd = rd.hits.sub + rd.hits.air + rd.hits.gen;
+          GW.SFX.hitDing(attHuman ? ha : hd);
+          lastRolls = { ra, rd };
           msg = `${step === 'surprise' ? '🔱 잠수함 기습! ' : ''}${P[b.att].name} 명중 <b>${ha}</b> · ${P[defP] ? P[defP].name : '수비'} 명중 <b>${hd}</b>`;
           draw();
-          await wait(dl * 0.6);
-        });
+          await wait(250 * k);
+          // 사격 모션: 공격 → 방어 (실제로는 동시에 쏜 결과예요)
+          await stage.fire('att', ra.rolls);
+          await stage.fire('def', rd.rolls);
+        }, beforeStep);
+        stage.sync(true);
         rolling = false;
-        // 컴퓨터가 공격 중이면 퇴각 판단
-        if (!b.over && !attHuman && GW.AI.shouldRetreat(st, b)) { GW.retreat(st, b); msg += '<br>적이 불리하다고 보고 물러났어요!'; }
+        if (!b.over && !attHuman && GW.AI.shouldRetreat(st, b)) { GW.retreat(st, b); msg += '<br>적이 불리하다고 보고 물러났어요!'; stage.sync(false); }
         MV.render(st);
+        if (b.over) {
+          const good = (b.result === 'win') === attHuman || (!attHuman && b.result === 'retreat');
+          if (b.result === 'win' || b.result === 'lose' || b.result === 'retreat') setTimeout(() => (good ? GW.SFX.capture() : GW.SFX.lose()), 300);
+        }
         draw();
-        if (auto && !b.over) { await wait(dl * 0.5); roll(); }
+        if (auto && !b.over) { await wait(400 * k); roll(); }
       }
       GW.checkBattleEnd(st, b);
       draw();
+      requestAnimationFrame(() => { stage.sync(false); if (!b.over) GW.SFX.distant(); });
       if (auto) roll();
     });
   }
@@ -601,11 +925,19 @@
   async function openMenu() {
     $('#modal-box').dataset.closable = '1';
     const html = `<h2>☰ 메뉴</h2>
+      <p><label><input type="checkbox" id="set-dice" ${SET.manualDice ? 'checked' : ''}/> 🎲 주사위를 직접 던지기 (컵을 흔들어 던져요. 끄면 버튼으로 굴려요)</label></p>
       <p><label><input type="checkbox" id="set-man" ${SET.manualCas ? 'checked' : ''}/> 내 부대 피해를 직접 고르기 (끄면 값싼 부대부터 자동으로 잃어요)</label></p>
+      <p>소리: <select id="set-snd"><option value="all">효과음 + 배경 소리</option><option value="sfx">효과음만</option><option value="off">끄기</option></select>
+        &nbsp; 크기 <input type="range" id="set-vol" min="0" max="1" step="0.05" style="vertical-align:middle"/></p>
       <p>컴퓨터 진행 속도: <select id="set-speed"><option value="slow">느리게</option><option value="normal">보통</option><option value="fast">빠르게</option></select></p>
       <p class="muted">난이도: ${{ easy: '쉬움', normal: '보통', hard: '어려움' }[st.diff]} · 당신의 나라: ${P[st.human].full}</p>`;
     const p = modal(html, [{ label: '타이틀로', value: 'title' }, { label: '항복하고 새 게임', value: 'new', cls: 'danger' }, { label: '닫기', value: 'close', cls: 'primary' }]);
     $('#set-speed').value = SET.speed;
+    $('#set-snd').value = GW.SFX.cfg.mode;
+    $('#set-vol').value = GW.SFX.cfg.vol;
+    $('#set-snd').onchange = e => { GW.SFX.setMode(e.target.value); sndIcon(); };
+    $('#set-vol').oninput = e => { GW.SFX.setVol(+e.target.value); GW.SFX.coin(); };
+    $('#set-dice').onchange = e => { SET.manualDice = e.target.checked; saveSet(); };
     $('#set-man').onchange = e => { SET.manualCas = e.target.checked; saveSet(); };
     $('#set-speed').onchange = e => { SET.speed = e.target.value; saveSet(); renderTop(); };
     const v = await p;
@@ -633,11 +965,31 @@
   async function gameOver() {
     GW.clearSave();
     const won = P[st.human].team === st.winner;
+    (won ? GW.SFX.victory : GW.SFX.defeat)();
     $('#modal-box').dataset.closable = '0';
     await modal(`<div style="text-align:center">${GW.emblemSvg(st.human, 90)}<h2 style="font-size:32px">${won ? '🏆 승리!' : '패배…'}</h2>
       <p style="font-size:17px">${GW.dateLabel(st.round)}, ${GW.TEAMS[st.winner]}이(가) 전쟁에서 이겼어요.</p>
       <p class="muted">${st.round}라운드 · 치른 전투 ${st.stats.battles}번</p></div>`, [{ label: '새 전쟁', value: 1, cls: 'primary' }]);
     location.reload();
+  }
+
+  // ---------- 호외 (큰 소식) ----------
+  let newsQ = Promise.resolve();
+  function news(txt) {
+    newsQ = newsQ.then(() => new Promise(res => {
+      const el = $('#news');
+      const clean = txt.replace(/^[^\p{L}\p{N}]+/u, '');
+      const head = clean.split(/[!.]/)[0];
+      const rest = clean.slice(head.length).replace(/^[!.\s]+/, '');
+      el.innerHTML = `<div class="news-paper"><div class="np-top"><span>전선 일보</span><span>號外</span><span>${GW.dateLabel(st.round)}</span></div>
+        <div class="np-head">${head}${clean[head.length] === '!' ? '!' : ''}</div>${rest ? `<div class="np-sub">${rest}</div>` : ''}<div class="np-foot">— 전선 특파원 보도 · 눌러서 닫기</div></div>`;
+      el.hidden = false;
+      GW.SFX.teletype(700);
+      let done = false;
+      const close = () => { if (done) return; done = true; el.hidden = true; res(); };
+      el.onclick = close;
+      setTimeout(close, 4200);
+    }));
   }
 
   // ---------- 전황 보고 ----------
