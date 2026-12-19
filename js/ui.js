@@ -330,7 +330,7 @@
           const n = sel.picks[k] || 0;
           const cargo = GW.isSea(id) && U[u.t].cls === 'L';
           const spent = u.mv <= 0 && !cargo;
-          h += `<div class="urow ${n ? 'sel' : ''} ${spent ? 'spent' : ''}">${GW.unitSvg(u.t, P[q].color, 28)}
+          h += `<div class="urow ${n ? 'sel' : ''} ${spent ? 'spent' : ''}">${ico(u.t, q, 40, false, 28)}
             <div><div class="nm">${U[u.t].name} ×${us.length}${u.t === 'bb' && u.hp === 1 ? ' <span class="tag red">손상</span>' : ''}</div>
             <div class="st">${cargo ? '수송선에 탑승 중' : spent ? '이번 턴 이동 끝' : `남은 이동 ${u.mv}`}${u.amph ? ' · 상륙' : ''}</div></div>
             ${spent ? '' : `<div class="qty"><button data-k="${k}" data-n="-1" ${n ? '' : 'disabled'}>−</button><b>${n}</b><button data-k="${k}" data-n="1" ${n < us.length ? '' : 'disabled'}>＋</button><button data-k="${k}" data-n="all" title="모두">≫</button></div>`}</div>`;
@@ -341,7 +341,7 @@
         const c = {};
         for (const u of byOwner[q]) c[u.t] = (c[u.t] || 0) + 1;
         for (const t of Object.keys(c).sort((a, b) => U[a].order - U[b].order)) {
-          h += `<div class="urow">${GW.unitSvg(t, P[q].color, 28)}<div><div class="nm">${U[t].name} ×${c[t]}</div><div class="st">공격 ${U[t].a} · 방어 ${U[t].d} · 이동 ${U[t].m}</div></div><span></span></div>`;
+          h += `<div class="urow">${ico(t, q, 40, false, 28)}<div><div class="nm">${U[t].name} ×${c[t]}</div><div class="st">공격 ${U[t].a} · 방어 ${U[t].d} · 이동 ${U[t].m}</div></div><span></span></div>`;
         }
       }
       h += '</div>';
@@ -1054,7 +1054,7 @@
     $('#set-vol').value = GW.SFX.cfg.vol;
     $('#set-snd').onchange = e => { GW.SFX.setMode(e.target.value); sndIcon(); };
     $('#set-vol').oninput = e => { GW.SFX.setVol(+e.target.value); GW.SFX.coin(); };
-    $('#set-3d').onchange = e => { SET.solid = e.target.checked; saveSet(); MV.set3d(SET.solid); renderPhase(); };
+    $('#set-3d').onchange = e => { SET.solid = e.target.checked; saveSet(); MV.set3d(SET.solid); renderPhase(); renderRegion(); };
     $('#set-dice').onchange = e => { SET.manualDice = e.target.checked; saveSet(); };
     $('#set-man').onchange = e => { SET.manualCas = e.target.checked; saveSet(); };
     $('#set-speed').onchange = e => { SET.speed = e.target.value; saveSet(); renderTop(); };
