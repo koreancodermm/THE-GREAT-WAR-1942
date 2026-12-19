@@ -368,3 +368,6 @@ button { font-family: inherit; }
 @media (prefers-reduced-motion: reduce) {
   #map-atmo .cloud, .spr .spr-in, .bt-stage.sea .stg-ground::before { animation: none !important; }
 }
+
+/* 3D 부대 */
+#map-3d, #map-top { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }

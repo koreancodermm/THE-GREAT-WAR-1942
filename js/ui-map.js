@@ -5,7 +5,7 @@
   const NS = 'http://www.w3.org/2000/svg';
   const MV = GW.MapView = {};
   MV.hideIds = new Set(); // 이동 모션 중인 부대는 잠시 숨김
-  let svg, vp, layers = {}, view = { x: 0, y: 0, k: 1 }, fitK = 1, handlers = {}, st = null;
+  let svg, vp, top, vpTop, can3d = false, layers = {}, view = { x: 0, y: 0, k: 1 }, fitK = 1, handlers = {}, st = null;
   const pathEl = {};
 
   const millerY = lat => 1.25 * Math.log(Math.tan(Math.PI / 4 + 0.4 * lat * Math.PI / 180));
@@ -40,7 +40,14 @@
     const grat = el('g', { stroke: '#cfe8f0', 'stroke-opacity': .1, 'stroke-width': .6, fill: 'none' }, vp);
     for (let lon = -165; lon <= 185; lon += 15) { const [x] = proj(lon, 0); el('path', { d: `M${x} 0V${MAP.H}` }, grat); }
     for (let lat = -45; lat <= 75; lat += 15) { const [, y] = proj(0, lat); el('path', { d: `M0 ${y}H${MAP.W}`, 'stroke-dasharray': lat === 0 ? '' : '4 6' }, grat); }
-    for (const k of ['seas', 'lands', 'paper', 'hl', 'labels', 'marks', 'units', 'fx']) layers[k] = el('g', { id: 'ly-' + k }, vp);
+    for (const k of ['seas', 'lands', 'paper', 'hl', 'labels', 'marks', 'units']) layers[k] = el('g', { id: 'ly-' + k }, vp);
+    // 지도 → 3D 부대 → 효과(화살표·폭발·깃발) 순서로 겹침
+    const cv = document.createElement('canvas'); cv.id = 'map-3d';
+    top = el('svg', { id: 'map-top', viewBox: svg.getAttribute('viewBox') });
+    svg.after(cv, top);
+    vpTop = el('g', {}, top);
+    for (const k of ['badges', 'fx']) layers[k] = el('g', { id: 'ly-' + k }, vpTop);
+    can3d = !!GW.M3 && GW.M3.init(cv, () => { can3d = false; drawUnits(); });
     el('rect', { x: 0, y: 0, width: MAP.W, height: MAP.H, fill: 'url(#paper)', 'pointer-events': 'none', opacity: .55, style: 'mix-blend-mode:multiply' }, layers.paper);
     for (const r of MAP.regions) {
       const p = el('path', { d: r.d, 'data-id': r.id, class: r.k === 'S' ? 'sea' : ('land' + (r.isl ? ' isl' : '')), 'fill-rule': 'evenodd' }, r.k === 'S' ? layers.seas : layers.lands);
@@ -62,17 +69,30 @@
     }
     layers.labels.insertAdjacentHTML('beforeend', GW.mapCartouche(proj(-165, -46)[0], proj(-165, -46)[1]));
     bindInput();
-    window.addEventListener('resize', () => { svg.setAttribute('viewBox', `0 0 ${svg.clientWidth} ${svg.clientHeight}`); computeFit(); apply(); });
+    window.addEventListener('resize', () => { fitSize(); computeFit(); apply(); drawUnits(); });
+    fitSize();
     computeFit();
     MV.fit();
   };
 
+  function fitSize() {
+    const w = svg.clientWidth || 1000, h = svg.clientHeight || 600;
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`); top.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    if (can3d) GW.M3.resize(w, h);
+  }
+  // 3D 부대 켜기/끄기 (메뉴)
+  let want3d = true;
+  const use3d = () => can3d && want3d;
+  MV.set3d = on => { want3d = on; if (svg) drawUnits(); };
+  MV.has3d = () => can3d;
   function computeFit() {
     const w = svg.clientWidth || 1000, h = svg.clientHeight || 600;
     fitK = Math.min(w / MAP.W, h / MAP.H);
   }
   function apply() {
-    vp.setAttribute('transform', `translate(${view.x.toFixed(1)} ${view.y.toFixed(1)}) scale(${view.k.toFixed(4)})`);
+    const tf = `translate(${view.x.toFixed(1)} ${view.y.toFixed(1)}) scale(${view.k.toFixed(4)})`;
+    vp.setAttribute('transform', tf); vpTop.setAttribute('transform', tf);
+    if (can3d) GW.M3.setView(view);
     const zin = view.k / fitK;
     layers.labels.style.display = '';
     svg.classList.toggle('z-names', zin > 1.9);
@@ -230,6 +250,9 @@
   function drawUnits() {
     if (!st) return;
     lastChipK = view.k;
+    layers.badges.innerHTML = '';
+    if (use3d()) { layers.units.innerHTML = ''; layout3d(); return; }
+    if (can3d) GW.M3.clear();
     const s = Math.min(14, Math.max(4, 16 / view.k)); // 지도 단위 칩 크기 (확대하면 화면에서 약 16px)
     let h = '';
     for (const r of MAP.regions) {
@@ -261,6 +284,98 @@
       void rows;
     }
     layers.units.innerHTML = h;
+  }
+  // ---------- 3D 부대 배치 ----------
+  // 화면에서 보병 한 명의 크기(px). 확대할수록 커짐
+  const size3d = k => Math.min(60, Math.max(19, k * 13));
+  const spotCache = {};
+  // 영토 모양 안쪽에서, 이름 자리를 피해 부대가 설 자리를 가까운 순서로 찾음
+  function spots(r, k, tight = 1) {
+    const lv = Math.round(Math.log(k) / Math.log(1.2)), key = r.id + lv + '/' + tight;
+    if (spotCache[key]) return spotCache[key];
+    const kk = Math.pow(1.2, lv), sea = r.k === 'S';
+    const s = size3d(kk) / kk * tight;                 // 지도 단위 크기 (tight: 부대가 많으면 촘촘하게)
+    const dx = s * (sea ? 1.9 : 1.0), dy = s * (sea ? 1.0 : 0.82);
+    const pt = svg.createSVGPoint(), p = pathEl[r.id];
+    const cy = r.ly + Math.max(s * 0.75, 4), out = [];
+    for (let j = -5; j <= 5; j++) for (let i = -5; i <= 5; i++) {
+      const x = r.lx + (i + (j & 1 ? .5 : 0)) * dx, y = cy + j * dy;
+      if (y - s * .75 < r.ly - 5 && y > r.ly - 15 && Math.abs(x - r.lx) < 24) continue; // 이름과 생산력 자리
+      let ok = true;
+      for (const [ox, oy] of [[0, 0], [-s * .3, 0], [s * .3, 0]]) { pt.x = x + ox; pt.y = y + oy; if (!p.isPointInFill(pt)) { ok = false; break; } }
+      if (ok) out.push({ x, y, d: Math.hypot(x - r.lx, (y - cy) * 1.3) });
+    }
+    out.sort((a, b) => a.d - b.d);
+    return (spotCache[key] = { list: out.slice(0, 36), dx, dy, cy, s });
+  }
+  const yawOf = o => GW.POWERS[o].team === 'axis' ? -0.5 : Math.PI + 0.5;
+  function layout3d() {
+    const k = view.k, S = size3d(k), U = GW.UNITS, out = [];
+    let badges = '';
+    for (const r of MAP.regions) {
+      const us = st.units[r.id].filter(u => !MV.hideIds.has(u.id));
+      if (!us.length) continue;
+      const sea = r.k === 'S';
+      // 바다: 화물은 수송선 위, 전투기는 항공모함 위에 올림
+      const riders = new Map(), free = [];
+      if (sea) {
+        const hosts = us.filter(u => u.t === 'tp' || u.t === 'cv');
+        for (const u of us) {
+          const land = U[u.t].cls === 'L';
+          const h = (land || u.t === 'ftr') && hosts.find(x => x.t === (land ? 'tp' : 'cv') && GW.ally(x.o, u.o) && (riders.get(x.id) || []).length < 2);
+          if (h) riders.set(h.id, [...(riders.get(h.id) || []), u]); else free.push(u);
+        }
+      } else free.push(...us);
+      const groups = new Map();
+      for (const u of free) { const g = u.o + u.t; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(u); }
+      let list = [...groups.values()];
+      if (k < 0.75) { // 멀리서 볼 때: 나라마다 대표 부대 하나
+        const best = {};
+        for (const g of list) { const v = g.length * U[g[0].t].c; if (!best[g[0].o] || v > best[g[0].o].v) best[g[0].o] = { g, v }; }
+        list = Object.values(best).map(x => x.g);
+      }
+      list.sort((a, b) => GW.ORDER.indexOf(a[0].o) - GW.ORDER.indexOf(b[0].o) || U[a[0].t].order - U[b[0].t].order);
+      const need = k < 0.75 ? list.length : list.reduce((n, g) => n + g.length, 0);
+      let tight = 1, sp = spots(r, k);
+      for (const t of [0.82, 0.68]) if (sp.list.length < need) { tight = t; sp = spots(r, k, t); }
+      // 자리 수에 맞춰 몇 개씩 세울지 정함 (병종마다 최소 하나)
+      const cap = k < 0.75 ? list.length : Math.max(list.length, sp.list.length);
+      const show = list.map(() => 1);
+      let used = list.length;
+      while (used < cap) {
+        let bi = -1, bv = 1;
+        list.forEach((g, i) => { const v = g.length / show[i]; if (v > bv) { bv = v; bi = i; } });
+        if (bi < 0) break;
+        show[bi]++; used++;
+      }
+      const slots = sp.list.slice(0, used);
+      for (let i = 0; slots.length < used; i++) { // 좁은 땅·섬: 이름 아래로 줄지어 세움
+        const n = Math.min(3, used);
+        slots.push({ x: r.lx + (i % n - (n - 1) / 2) * sp.dx * .85, y: sp.cy + Math.floor(i / n) * sp.dy });
+      }
+      // 뒤쪽(위)엔 큰 병기·항공기, 앞쪽(아래)엔 보병
+      slots.sort((a, b) => a.y - b.y || a.x - b.x);
+      const picks = [];
+      list.forEach((g, i) => { for (let n = 0; n < show[i]; n++) picks.push({ u: g[n], more: n === 0 && k >= 0.75 && g.length > show[i] ? g.length : 0 }); });
+      const rank = { bmb: 0, ftr: 1, cv: 1, bb: 2, arm: 3, art: 4, tp: 4, dd: 5, sub: 6, inf: 7 };
+      picks.sort((a, b) => rank[a.u.t] - rank[b.u.t]);
+      picks.forEach(({ u, more }, i) => {
+        const p = slots[i], cls = U[u.t].cls, ph = (u.id * 1.7) % 6.28, yaw = yawOf(u.o);
+        const scale = cls === 'S' ? .92 : cls === 'A' ? .8 : u.t === 'inf' ? 1 : .88;
+        const it = { t: u.t, o: u.o, x: p.x, y: p.y, s: S * scale * (tight + 1) / 2, yaw, ph, kind: cls === 'S' ? 1 : cls === 'A' && sea ? 2 : 0, alt: cls === 'A' && sea ? .9 : 0, dmg: u.t === 'bb' && u.hp === 1 };
+        out.push(it);
+        (riders.get(u.id) || []).forEach((c, n) => { // 갑판 위
+          const f = (u.t === 'cv' ? [.45, -.5] : [.3, -.12])[n] * it.s;
+          out.push({ t: c.t, o: c.o, x: p.x + Math.cos(yaw) * f / k, y: p.y - Math.sin(yaw) * f * GW.M3.SIN / k, s: S * (u.t === 'cv' ? .36 : .42), yaw, ph, kind: 0, alt: u.t === 'cv' ? .95 : .72 });
+        });
+        if (more) { // 다 세울 자리가 없을 때만 작은 표시
+          const f = 10 / k, bx = p.x + S * .34 / k, by = p.y - S * .62 / k;
+          badges += `<g><rect x="${(bx - f * .75).toFixed(1)}" y="${(by - f * .6).toFixed(1)}" width="${(f * 1.9).toFixed(1)}" height="${(f * 1.2).toFixed(1)}" rx="${(f * .5).toFixed(1)}" fill="#1d1a12" fill-opacity=".85"/><text x="${(bx + f * .2).toFixed(1)}" y="${by.toFixed(1)}" font-size="${f.toFixed(1)}" fill="#fff" font-weight="800" text-anchor="middle" dominant-baseline="central">×${more}</text></g>`;
+        }
+      });
+    }
+    layers.badges.innerHTML = badges;
+    GW.M3.setUnits(out);
   }
   MV.redrawUnits = () => { drawUnits(); drawMarks(); };
 
@@ -342,7 +457,13 @@
       const s = Math.min(22, Math.max(5, 24 / view.k));
       const g = el('g', { class: 'travel' }, layers.fx);
       const trail = el('g', {}, layers.fx);
-      const items = kinds.map((t, i) => {
+      const solid = use3d(), S3 = size3d(view.k);
+      const movers = !solid ? [] : types.slice().sort((a, b) => U[b].order - U[a].order).filter((t, i, a) => a.indexOf(t) === i).concat(types.filter((t, i) => types.indexOf(t) !== i)).slice(0, 8).map((t, i) => {
+        const cls = U[t].cls;
+        const m = { t, o: owner, x: 0, y: 0, s: S3 * (cls === 'A' ? .9 : 1) * 1.1, yaw: 0, ph: i, kind: cls === 'A' ? 2 : cls === 'S' ? 1 : 0, alt: 0, cls, lag: Math.floor(i / 2) * S3 * 1.15 / view.k, side: ((i % 2) - .5) * S3 * (types.length > 1 ? .75 : 0) / view.k };
+        return m;
+      });
+      const items = solid ? [] : kinds.map((t, i) => {
         const it = el('g', {}, g);
         if (air) el('ellipse', { class: 'tr-shadow', cx: 0, cy: s * .9, rx: s * .45, ry: s * .14, fill: '#000', opacity: .3 }, it);
         const body = el('g', {}, it);
@@ -358,6 +479,21 @@
       function frame(tm) {
         const k = Math.min(1, (tm - t0) / dur);
         const e = ease(k);
+        movers.forEach((m, i) => {
+          const L = Math.max(0, Math.min(len, e * (len + m.lag) - m.lag));
+          const p = path.getPointAtLength(L), q = path.getPointAtLength(Math.min(len, L + 1)), q0 = path.getPointAtLength(Math.max(0, L - 1));
+          const dx = q.x - q0.x, dy = q.y - q0.y, n = Math.hypot(dx, dy) || 1;
+          m.x = p.x - dy / n * m.side; m.y = p.y + dx / n * m.side;
+          m.yaw = Math.atan2(-dy / GW.M3.SIN, dx);
+          m.alt = m.cls === 'A' ? .3 + 1.5 * Math.sin(Math.PI * L / len) : m.cls === 'L' ? Math.abs(Math.sin(tm / 90 + i)) * .08 : 0;
+          if (k === 0 || !m.on) { m.on = true; GW.M3.addMover(m); }
+          if (i === 0 && !air && tm - lastPuff > 70 && k < .97) {
+            lastPuff = tm;
+            const c = el('circle', { cx: m.x, cy: m.y, r: s * .16, fill: sea ? '#e8f6ff' : '#bfae86', opacity: .5 }, trail);
+            c.animate([{ opacity: .5 }, { opacity: 0 }], { duration: 600, fill: 'forwards' });
+            setTimeout(() => c.remove(), 620);
+          }
+        });
         items.forEach(({ it, body, lag }, i) => {
           const L = Math.max(0, Math.min(len, e * (len + lag * 1) - lag));
           const p = path.getPointAtLength(L);
@@ -376,6 +512,7 @@
         });
         if (k < 1) requestAnimationFrame(frame);
         else {
+          movers.forEach(m => GW.M3.removeMover(m));
           g.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, fill: 'forwards' });
           setTimeout(() => { g.remove(); path.remove(); setTimeout(() => trail.remove(), 700); }, 230);
           res();

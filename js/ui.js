@@ -8,7 +8,7 @@
   const wait = ms => new Promise(r => setTimeout(r, ms));
 
   // ---------- 설정 ----------
-  const SET = Object.assign({ speed: 'normal', manualCas: false, manualDice: true }, (() => { try { return JSON.parse(localStorage.getItem('gw-settings') || '{}'); } catch (e) { return {}; } })());
+  const SET = Object.assign({ speed: 'normal', manualCas: false, manualDice: true, solid: true }, (() => { try { return JSON.parse(localStorage.getItem('gw-settings') || '{}'); } catch (e) { return {}; } })());
   const saveSet = () => { try { localStorage.setItem('gw-settings', JSON.stringify(SET)); } catch (e) { /* 무시 */ } };
   const DELAY = () => ({ slow: 650, normal: 300, fast: 60 }[SET.speed] || 300);
 
@@ -91,6 +91,7 @@
     show('game-screen');
     if (!mapReady) {
       MV.init($('#map'), { click: onMapClick, tooltip });
+      MV.set3d(SET.solid);
       mapReady = true;
       document.querySelectorAll('#zoom-ctl button').forEach(b => b.onclick = () => {
         const z = b.dataset.z;
@@ -927,6 +928,7 @@
     const html = `<h2>☰ 메뉴</h2>
       <p><label><input type="checkbox" id="set-dice" ${SET.manualDice ? 'checked' : ''}/> 🎲 주사위를 직접 던지기 (컵을 흔들어 던져요. 끄면 버튼으로 굴려요)</label></p>
       <p><label><input type="checkbox" id="set-man" ${SET.manualCas ? 'checked' : ''}/> 내 부대 피해를 직접 고르기 (끄면 값싼 부대부터 자동으로 잃어요)</label></p>
+      <p><label><input type="checkbox" id="set-3d" ${SET.solid && MV.has3d() ? 'checked' : ''} ${MV.has3d() ? '' : 'disabled'}/> 🪖 부대를 3D 모델로 보기 (끄면 숫자 칩으로 보여요)</label></p>
       <p>소리: <select id="set-snd"><option value="all">효과음 + 배경 소리</option><option value="sfx">효과음만</option><option value="off">끄기</option></select>
         &nbsp; 크기 <input type="range" id="set-vol" min="0" max="1" step="0.05" style="vertical-align:middle"/></p>
       <p>컴퓨터 진행 속도: <select id="set-speed"><option value="slow">느리게</option><option value="normal">보통</option><option value="fast">빠르게</option></select></p>
@@ -937,6 +939,7 @@
     $('#set-vol').value = GW.SFX.cfg.vol;
     $('#set-snd').onchange = e => { GW.SFX.setMode(e.target.value); sndIcon(); };
     $('#set-vol').oninput = e => { GW.SFX.setVol(+e.target.value); GW.SFX.coin(); };
+    $('#set-3d').onchange = e => { SET.solid = e.target.checked; saveSet(); MV.set3d(SET.solid); };
     $('#set-dice').onchange = e => { SET.manualDice = e.target.checked; saveSet(); };
     $('#set-man').onchange = e => { SET.manualCas = e.target.checked; saveSet(); };
     $('#set-speed').onchange = e => { SET.speed = e.target.value; saveSet(); renderTop(); };
