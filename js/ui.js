@@ -252,7 +252,7 @@
     box.innerHTML = `<h3>🏭 생산</h3>
       <p class="phase-help">국고 <b>${st.pp[h]}</b> · 이번 턴 생산 한도 <b>${nBought}/${cap}</b> (공업 지대 ${facs.length}곳). 주문한 부대는 턴 마지막 배치 단계에 공업 지대에 놓여요.</p>
       <div class="shop">${GW.BUYABLE.map(t => `<div class="shop-row">
-        ${GW.unitSvg(t, P[h].color, 32)}
+        ${ico(t, h, 54, true, 32)}
         <div><div class="nm">${U[t].name} <small>${U[t].c}</small></div><div class="st">${t === 'fac' ? '생산력 2 이상 영토에 건설' : `공격 ${U[t].a} · 방어 ${U[t].d} · 이동 ${U[t].m}`}</div></div>
         <div class="qty"><button data-t="${t}" data-n="-1" ${(st.bought[t] || 0) ? '' : 'disabled'}>−</button><b>${st.bought[t] || 0}</b><button data-t="${t}" data-n="1" ${st.pp[h] >= U[t].c ? '' : 'disabled'}>＋</button></div>
       </div>`).join('')}</div>
@@ -280,7 +280,7 @@
     if (!placeType && items.length) placeType = items[0][0];
     box.innerHTML = `<h3>📦 배치</h3>
       <p class="phase-help">${items.length ? '놓을 부대를 고른 뒤 <b style="color:#b8860b">노랗게</b> 빛나는 곳을 누르세요. 배는 공업 지대 옆 바다에 놓여요.' : '모든 부대를 배치했어요.'}</p>
-      <div class="plist">${items.map(([t, n]) => `<div class="pchip ${t === placeType ? 'sel' : ''}" data-t="${t}">${GW.unitSvg(t, P[h].color, 26)}${U[t].name} ×${n}</div>`).join('')}</div>
+      <div class="plist">${items.map(([t, n]) => `<div class="pchip ${t === placeType ? 'sel' : ''}" data-t="${t}">${ico(t, h, 40, true, 26)}${U[t].name} ×${n}</div>`).join('')}</div>
       <div class="phase-actions"><button class="btn small" id="btn-auto">자동 배치</button><button class="btn primary" id="btn-next">턴 종료 ▶</button></div>`;
     box.querySelectorAll('.pchip').forEach(c => c.onclick = () => { placeType = c.dataset.t; renderPlace(box); updateHighlights(); });
     $('#btn-auto').onclick = () => { GW.AI.place(st, h); GW.SFX.stamp(); MV.render(st); renderAll(); };
@@ -637,7 +637,122 @@
   }
 
   // ---------- 전장 장면 ----------
+  // 목록 그림: 3D 모델 (못 쓰면 예전 그림)
+  const ico = (t, p, size, spin, flat) => (SET.solid && P[p] && GW.M3 && GW.M3.icon(t, p, size, spin)) || GW.unitSvg(t, P[p] ? P[p].color : '#999', flat || size);
+  // 전투 장면용 3D 화면 (한 번 만들어 계속 씀)
+  let stage3d = null;
+  function getStage3d() {
+    if (!SET.solid || !GW.M3) return null;
+    if (stage3d === null) {
+      const cv = document.createElement('canvas');
+      cv.className = 'stg-3d';
+      stage3d = GW.M3.create();
+      stage3d.cv = cv;
+      if (!stage3d.init(cv)) stage3d = false;
+    }
+    return stage3d && stage3d.ok ? stage3d : null;
+  }
+  const STG_W = { inf: .7, art: 1.35, arm: 1.2, ftr: 1.4, bmb: 1.9, sub: 1.95, dd: 2, tp: 1.9, cv: 2.4, bb: 2.5 };
   function makeStage(el, b) {
+    const v3 = getStage3d();
+    return v3 ? makeStage3d(el, b, v3) : makeStage2d(el, b);
+  }
+  // 3D 전투 장면: 자리 잡기·쓰러짐만 바꾸고, 사격 연출은 공통으로 씀
+  function makeStage3d(el, b, v3) {
+    const S = makeStage2d(el, b), sea = GW.isSea(b.id);
+    el.classList.add('solid');
+    el.querySelector('.stg-ground').after(v3.cv);
+    const items = new Map(), dying = new Set();
+    let size = 0, W = 0, H = 0;
+    const calm = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const visY = m => m.y - (m.alt + .35) * m.s * .694;
+    S.sync = (animate) => {
+      if (!W || el.clientWidth !== W || el.clientHeight !== H) { W = el.clientWidth || 600; H = el.clientHeight || 170; v3.resize(W, H); v3.setView({ x: 0, y: 0, k: 1 }); }
+      const seen = new Set();
+      const sides = ['att', 'def'].map(side => ({ side, units: GW.combatants(st, b.id, b.att, side).slice().sort((x, y) => U[x.t].order - U[y.t].order) }));
+      const rowsY = sea ? [H * .66, H * .81, H * .96] : [H * .64, H * .79, H * .94];
+      const airY = H * .6;
+      // 모두 들어갈 때까지 조금씩 작게
+      const pack = (units, sz, gap = 1.06) => {
+        const ext = [0, 0, 0], out = []; let a = 0;
+        for (const u of units) {
+          const w = STG_W[u.t] * sz * gap;
+          if (U[u.t].cls === 'A') { out.push({ u, d: a + w / 2, y: airY + (out.length % 2) * H * .06, alt: H * .33 / (sz * .694) }); a += w; continue; }
+          const r = [2, 1, 0].reduce((m, i) => (ext[i] < ext[m] ? i : m), 2);
+          out.push({ u, d: ext[r] + w / 2 + (r % 2) * sz * .3, y: rowsY[r], alt: 0 });
+          ext[r] += w;
+        }
+        return { out, w: Math.max(a, ...ext) + sz * .3 };
+      };
+      let sz = sea ? H * .27 : H * .3;
+      const front = Math.min(60, W * .06), room = W / 2 - front - 10;
+      while (sz > 11 && sides.some(x => pack(x.units, sz).w > room)) sz *= .93;
+      size = sz;
+      let gap = 1.06; // 자리가 남으면 넓게 벌려 섬
+      while (gap < 1.7 && !sides.some(x => pack(x.units, sz, gap + .05).w > room)) gap += .05;
+      for (const { side, units } of sides) {
+        const box = el.querySelector('.stg-units.' + side);
+        for (const { u, d, y, alt } of pack(units, sz, gap).out) {
+          seen.add(u.id);
+          const x = side === 'att' ? W / 2 - front - d : W / 2 + front + d;
+          let m = items.get(u.id);
+          if (!m) {
+            const s = document.createElement('div'); // 섬광·연기를 붙일 자리
+            s.className = 'spr ghost ' + side;
+            box.appendChild(s);
+            m = { id: u.id, t: u.t, o: u.o, s: sz, x: calm ? x : x + (side === 'att' ? -70 : 70), y, alt, ph: (u.id * 1.7) % 6.28, yaw: side === 'att' ? -.12 : Math.PI + .12, kind: U[u.t].cls === 'A' ? 2 : U[u.t].cls === 'S' ? 1 : 0, dir: side === 'att' ? 1 : -1, el: s };
+            s._side = side; s._t = u.t; s._m = m;
+            items.set(u.id, m); S.sprites.set(u.id, s);
+          }
+          m.tx = x; m.y = y; m.alt = alt; m.s = sz; m.dmg = u.t === 'bb' && u.hp === 1;
+          const s = m.el, w = STG_W[u.t] * sz;
+          s.style.width = w + 'px';
+          s._w = w; s._x = x - w / 2 - (side === 'def' ? W / 2 : 0); s._y = visY(m) - 19;
+          s.style.transform = `translate(${s._x}px, ${s._y}px)`;
+          s.classList.toggle('dmg', m.dmg);
+        }
+      }
+      let deaths = 0;
+      for (const [id, m] of items) {
+        if (seen.has(id)) continue;
+        items.delete(id); S.sprites.delete(id);
+        if (!animate) { m.el.remove(); continue; }
+        deaths++;
+        S.explode(m.el); m.el.remove();
+        m.dead = performance.now(); m.alt0 = m.alt; m.kindDead = m.kind; dying.add(m);
+        if (m.kind === 2) m.kind = 0; // 프로펠러 멈춤
+      }
+      v3.setUnits([...items.values(), ...dying]);
+      return deaths;
+    };
+    v3.onFrame = (tm) => {
+      for (const m of items.values()) {
+        const fired = m.el._fired ? (tm - m.el._fired) / 260 : 2, hurt = m.el._hurt ? (tm - m.el._hurt) / 420 : 2;
+        const kick = fired < 1 ? Math.sin(Math.PI * Math.max(0, fired)) * m.s * .14 : 0;
+        m.hx = calm ? m.tx : (m.hx === undefined ? m.x : m.hx) + (m.tx - (m.hx === undefined ? m.x : m.hx)) * .12;
+        const walk = m.kind === 0 && Math.abs(m.tx - m.hx) > 2;
+        m.x = m.hx - m.dir * kick + (hurt < 1 ? Math.sin(tm / 18) * 3 * (1 - hurt) : 0);
+        m.flash = hurt < 1 ? Math.max(0, 1 - hurt) * .85 : 0;
+        if (m.kind === 0) m.alt = walk ? Math.abs(Math.sin(tm / 80 + m.ph)) * .1 : 0;
+      }
+      for (const m of dying) {
+        const q = (tm - m.dead) / 1300;
+        if (q >= 1) { dying.delete(m); v3.setUnits([...items.values(), ...dying]); continue; }
+        const e = Math.min(1, Math.max(0, q) * 1.5);
+        m.flash = Math.max(0, .9 - q * 5); m.dmg = true;
+        if (m.kindDead === 2) { m.tip = -e * .9; m.alt = m.alt0 * (1 - e * e); m.x += m.dir * 1.6; }   // 추락
+        else if (m.kindDead === 1) { m.tip = .04 + q * .75; m.alt = -q * q * 1.5; }                     // 침몰
+        else if (m.t === 'inf') { m.tip = Math.min(1.45, e * 1.7); }                                   // 쓰러짐
+        else { m.tip = .12 * e; m.alt = 0; }                                                           // 파괴
+        if (q > .75 && m.kindDead !== 1) m.s = size * (1 - (q - .75) * 4);
+      }
+    };
+    const onResize = () => { if (el.isConnected && el.clientWidth && (el.clientWidth !== W || el.clientHeight !== H)) { S.sync(false); for (const m of items.values()) m.x = m.hx = m.tx; } };
+    window.addEventListener('resize', onResize);
+    S.close = () => { window.removeEventListener('resize', onResize); v3.onFrame = null; v3.clear(); };
+    return S;
+  }
+  function makeStage2d(el, b) {
     const sea = GW.isSea(b.id);
     el.className = 'bt-stage ' + (sea ? 'sea' : 'land');
     el.innerHTML = `<div class="stg-sky"></div><div class="stg-ground"></div><div class="stg-units att"></div><div class="stg-units def"></div><div class="stg-fx"></div>`;
@@ -692,7 +807,7 @@
     };
     const center = s => {
       const box = s.parentElement.getBoundingClientRect(), st0 = el.getBoundingClientRect();
-      return { x: box.left - st0.left + s._x + 19, y: box.top - st0.top + s._y + 19 };
+      return { x: box.left - st0.left + s._x + (s._w || 38) / 2, y: box.top - st0.top + s._y + 19 };
     };
     S.explode = (s) => {
       const c = center(s);
@@ -713,7 +828,7 @@
         const s = S.sprites.get(r.id);
         if (!s) return;
         setTimeout(() => {
-          s.classList.remove('shoot'); void s.offsetWidth; s.classList.add('shoot');
+          s.classList.remove('shoot'); void s.offsetWidth; s.classList.add('shoot'); s._fired = performance.now();
           if (!targets.length) return;
           const tg = targets[Math.floor(Math.random() * targets.length)];
           const a = center(s), z = center(tg);
@@ -734,7 +849,7 @@
           setTimeout(() => {
             tr.remove();
             if (r.hit) {
-              tg.classList.remove('hurt'); void tg.offsetWidth; tg.classList.add('hurt');
+              tg.classList.remove('hurt'); void tg.offsetWidth; tg.classList.add('hurt'); tg._hurt = performance.now();
               const e = document.createElement('div'); e.className = 'stg-hit'; e.style.left = z.x + 'px'; e.style.top = z.y + 'px'; fxL.appendChild(e); setTimeout(() => e.remove(), 600);
             } else {
               const e = document.createElement('div'); e.className = sea ? 'stg-splash' : 'stg-dust'; e.style.left = (z.x + (Math.random() - .5) * 30) + 'px'; e.style.top = (z.y + 14) + 'px'; fxL.appendChild(e); setTimeout(() => e.remove(), 700);
@@ -791,7 +906,7 @@
           let vtxt = `${v}이하 명중`;
           if (t === 'inf' && side === 'att' && artBoost) vtxt = `${Math.min(artBoost, n)}명은 2이하 (포병 지원)`;
           const dmg = units.filter(u => u.t === t && u.t === 'bb' && u.hp === 1).length;
-          h += `<div class="bt-u ${n ? '' : 'dead'}">${GW.unitSvg(t, P[owner] ? P[owner].color : '#999', 26)}<div><b>${U[t].name}</b> <span class="hitv">${v > 0 ? vtxt : '싸우지 못함'}${dmg ? ` · 손상 ${dmg}` : ''}</span></div><span class="cnt">${n}<small style="color:#999">/${start[t]}</small></span>
+          h += `<div class="bt-u ${n ? '' : 'dead'}">${ico(t, owner, 40, false, 26)}<div><b>${U[t].name}</b> <span class="hitv">${v > 0 ? vtxt : '싸우지 못함'}${dmg ? ` · 손상 ${dmg}` : ''}</span></div><span class="cnt">${n}<small style="color:#999">/${start[t]}</small></span>
             <div class="dice-row">${rolls.filter(r => r.t === t).map(r => dieHtml(r.roll, r.hit)).join('')}</div></div>`;
         }
         return h + '</div>';
@@ -819,7 +934,7 @@
               <button class="btn primary" id="bt-roll" ${(rolling && !awaitingThrow) || auto ? 'disabled' : ''}>${manual() ? '⚡ 바로 굴리기' : '🎲 주사위 굴리기'}</button>`}`}
           </div>`;
         const c = $('#bt-close');
-        if (c) c.onclick = () => { tray.cancelCup(); $('#battle').hidden = true; GW.reportBattle(st, b); resolve(); };
+        if (c) c.onclick = () => { tray.cancelCup(); if (stage.close) stage.close(); $('#battle').hidden = true; GW.reportBattle(st, b); resolve(); };
         const r = $('#bt-roll'); if (r) r.onclick = () => { GW.SFX.click(); if (throwWaiter) { tray.cancelCup(); const w = throwWaiter; throwWaiter = null; w(null); } else { tray.cancelCup(); preThrown = 'quick'; roll(); } };
         const a = $('#bt-auto'); if (a) a.onclick = () => { auto = !auto; GW.SFX.click(); if (auto && throwWaiter) { tray.cancelCup(); const w = throwWaiter; throwWaiter = null; w(null); } else if (auto) { tray.cancelCup(); roll(); } draw(); };
         const rt = $('#bt-ret'); if (rt) rt.onclick = () => { tray.cancelCup(); GW.retreat(st, b); msg = '부대가 들어왔던 곳으로 물러났어요.'; MV.render(st); stage.sync(false); draw(); };
@@ -833,7 +948,7 @@
         const ps = pickState;
         const need = Math.min(ps.hits.sub + ps.hits.air + ps.hits.gen, GW.maxAssignable(ps.units, ps.hits));
         return `<div class="cas-pick"><b>💥 명중 ${need}발!</b> 잃을 부대를 ${need}개 고르세요. (전함은 한 번 맞으면 손상만 돼요)${ps.err ? `<div style="color:#a8322a">${ps.err}</div>` : ''}
-          <div class="row">${ps.units.map(u => `<span class="cas-btn ${ps.picked.has(u.id) ? 'on' : ''}" data-u="${u.id}">${GW.unitSvg(u.t, P[u.o].color, 22)}${U[u.t].name}${u.t === 'bb' ? (u.hp === 2 ? '(멀쩡)' : '(손상)') : ''}</span>`).join('')}</div>
+          <div class="row">${ps.units.map(u => `<span class="cas-btn ${ps.picked.has(u.id) ? 'on' : ''}" data-u="${u.id}">${ico(u.t, u.o, 34, false, 22)}${U[u.t].name}${u.t === 'bb' ? (u.hp === 2 ? '(멀쩡)' : '(손상)') : ''}</span>`).join('')}</div>
           <div class="modal-actions"><button class="btn small" id="cas-auto">자동으로 고르기</button><button class="btn primary small" id="cas-ok">확정</button></div></div>`;
       }
       function bindPick() {
@@ -939,7 +1054,7 @@
     $('#set-vol').value = GW.SFX.cfg.vol;
     $('#set-snd').onchange = e => { GW.SFX.setMode(e.target.value); sndIcon(); };
     $('#set-vol').oninput = e => { GW.SFX.setVol(+e.target.value); GW.SFX.coin(); };
-    $('#set-3d').onchange = e => { SET.solid = e.target.checked; saveSet(); MV.set3d(SET.solid); };
+    $('#set-3d').onchange = e => { SET.solid = e.target.checked; saveSet(); MV.set3d(SET.solid); renderPhase(); };
     $('#set-dice').onchange = e => { SET.manualDice = e.target.checked; saveSet(); };
     $('#set-man').onchange = e => { SET.manualCas = e.target.checked; saveSet(); };
     $('#set-speed').onchange = e => { SET.speed = e.target.value; saveSet(); renderTop(); };
